@@ -246,6 +246,16 @@ export namespace Router {
     ).optional(),
     estimatedCost: z.number().optional(), // Estimated cost in USD
     estimatedLatency: z.number().optional(), // Estimated latency in seconds
+    optimizedContext: z.object({ // NEW: CodeMap optimized context
+      content: z.string(),
+      symbols: z.array(z.object({
+        name: z.string(),
+        file: z.string(),
+        lines: z.tuple([z.number(), z.number()]),
+      })),
+      tokensEstimated: z.number(),
+      reductionPercentage: z.number(),
+    }).optional(),
   })
 }
 ```
@@ -720,6 +730,412 @@ function generateExplanation(
 // Register with OpenCode's plugin system
 Router.register(RouterPlugin)
 ```
+
+### Phase 1.5: Context Optimization with CodeMap (2-3 days)
+
+**Goal:** Integrate CodeMap for token efficiency (41-77% reduction)
+
+CodeMap provides lightweight AST-based indexing that allows agents to query for specific symbols (classes, functions) and read only the necessary line ranges, rather than scanning entire files.
+
+**Key Benefits:**
+- **Token Reduction:** 41-77% fewer tokens per task
+- **Local Edge Enhancement:** Makes 7B-32B models viable for complex tasks with limited context windows
+- **Multi-Agent Efficiency:** Shared index prevents redundant scanning (5 agents = 94% reduction vs. independent scans)
+- **Cost Reduction:** $11K-20K additional savings over 3 years
+- **Language Support:** C#, TypeScript, JavaScript, Python, Java, Go, Rust (espace .NET codebase supported)
+
+#### 1.5.1 CodeMap Index Integration
+
+Create `src/router/codemap.ts`:
+
+```typescript
+// src/router/codemap.ts
+export namespace CodeMapIndexer {
+  interface CodeSymbol {
+    name: string
+    type: "class" | "function" | "interface" | "type" | "method"
+    file: string
+    startLine: number
+    endLine: number
+    hash: string  // For change detection
+  }
+
+  interface CodeIndex {
+    symbols: CodeSymbol[]
+    files: Map<string, {
+      hash: string
+      lastIndexed: number
+    }>
+    projectRoot: string
+  }
+
+  let cachedIndex: CodeIndex | null = null
+
+  export async function buildIndex(projectRoot: string): Promise<CodeIndex> {
+    // Use CodeMap CLI or library to build index
+    const codeMapOutput = await exec(`codemap scan ${projectRoot}`)
+    
+    const symbols: CodeSymbol[] = []
+    const files = new Map()
+    
+    // Parse CodeMap output into our format
+    for (const entry of codeMapOutput.symbols) {
+      symbols.push({
+        name: entry.name,
+        type: entry.kind,
+        file: entry.file,
+        startLine: entry.start,
+        endLine: entry.end,
+        hash: entry.hash,
+      })
+      
+      if (!files.has(entry.file)) {
+        files.set(entry.file, {
+          hash: entry.fileHash,
+          lastIndexed: Date.now(),
+        })
+      }
+    }
+    
+    cachedIndex = { symbols, files, projectRoot }
+    return cachedIndex
+  }
+
+  export async function queryIndex(
+    query: string,
+    options?: { type?: string[], file?: string }
+  ): Promise<CodeSymbol[]> {
+    if (!cachedIndex) {
+      throw new Error("Index not built. Call buildIndex() first.")
+    }
+    
+    const normalizedQuery = query.toLowerCase()
+    
+    return cachedIndex.symbols.filter(symbol => {
+      // Match by name
+      if (!symbol.name.toLowerCase().includes(normalizedQuery)) {
+        return false
+      }
+      
+      // Filter by type if specified
+      if (options?.type && !options.type.includes(symbol.type)) {
+        return false
+      }
+      
+      // Filter by file if specified
+      if (options?.file && !symbol.file.includes(options.file)) {
+        return false
+      }
+      
+      return true
+    })
+  }
+
+  export async function validateCache(files: string[]): Promise<boolean> {
+    if (!cachedIndex) return false
+    
+    // Check if any files have changed since indexing
+    for (const file of files) {
+      const cached = cachedIndex.files.get(file)
+      if (!cached) return false
+      
+      const currentHash = await computeFileHash(file)
+      if (currentHash !== cached.hash) return false
+    }
+    
+    return true
+  }
+
+  export function getIndex(): CodeIndex | null {
+    return cachedIndex
+  }
+}
+```
+
+#### 1.5.2 Context Optimizer
+
+Create `src/router/context-optimizer.ts`:
+
+```typescript
+// src/router/context-optimizer.ts
+import { CodeMapIndexer } from "./codemap"
+
+export namespace ContextOptimizer {
+  interface OptimizedContext {
+    content: string
+    symbols: Array<{
+      name: string
+      file: string
+      lines: [number, number]
+    }>
+    tokensEstimated: number
+    reductionPercentage: number
+  }
+
+  export async function prepareContext(
+    task: string,
+    model: Router.ModelMetadata,
+    projectRoot: string
+  ): Promise<OptimizedContext> {
+    // 1. Extract relevant terms from task description
+    const terms = extractRelevantTerms(task)
+    
+    // 2. Query CodeMap index for each term
+    const allSymbols: CodeMapIndexer.CodeSymbol[] = []
+    for (const term of terms) {
+      const symbols = await CodeMapIndexer.queryIndex(term)
+      allSymbols.push(...symbols)
+    }
+    
+    // 3. Deduplicate and rank by relevance
+    const uniqueSymbols = deduplicateSymbols(allSymbols)
+    const ranked = rankSymbolsByRelevance(uniqueSymbols, task)
+    
+    // 4. Calculate token budget (80% of model's context window)
+    const tokenBudget = Math.floor((model.contextWindow ?? 8000) * 0.8)
+    
+    // 5. Read symbols until budget exhausted
+    const selected: typeof ranked = []
+    let tokensUsed = 0
+    
+    for (const symbol of ranked) {
+      const lineCount = symbol.endLine - symbol.startLine
+      const estimatedTokens = lineCount * 4  // ~4 tokens per line average
+      
+      if (tokensUsed + estimatedTokens > tokenBudget) break
+      
+      selected.push(symbol)
+      tokensUsed += estimatedTokens
+    }
+    
+    // 6. Read actual file content for selected symbols
+    const content = await readSymbolContent(selected)
+    
+    // 7. Calculate reduction vs. reading full files
+    const fullFileTokens = await estimateFullFileTokens(
+      selected.map(s => s.file)
+    )
+    const reduction = ((fullFileTokens - tokensUsed) / fullFileTokens) * 100
+    
+    return {
+      content,
+      symbols: selected.map(s => ({
+        name: s.name,
+        file: s.file,
+        lines: [s.startLine, s.endLine],
+      })),
+      tokensEstimated: tokensUsed,
+      reductionPercentage: reduction,
+    }
+  }
+
+  function extractRelevantTerms(task: string): string[] {
+    // Extract class names, function names, etc. from task description
+    // Simple implementation: camelCase and PascalCase words
+    const words = task.match(/[A-Z][a-z]+|[a-z]+/g) || []
+    return [...new Set(words)]
+  }
+
+  function deduplicateSymbols(
+    symbols: CodeMapIndexer.CodeSymbol[]
+  ): CodeMapIndexer.CodeSymbol[] {
+    const seen = new Set<string>()
+    return symbols.filter(s => {
+      const key = `${s.file}:${s.startLine}:${s.name}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+  }
+
+  function rankSymbolsByRelevance(
+    symbols: CodeMapIndexer.CodeSymbol[],
+    task: string
+  ): CodeMapIndexer.CodeSymbol[] {
+    const taskLower = task.toLowerCase()
+    
+    return symbols.sort((a, b) => {
+      let scoreA = 0
+      let scoreB = 0
+      
+      // Exact match in task description = highest priority
+      if (taskLower.includes(a.name.toLowerCase())) scoreA += 100
+      if (taskLower.includes(b.name.toLowerCase())) scoreB += 100
+      
+      // Classes > functions > other
+      if (a.type === "class") scoreA += 10
+      if (b.type === "class") scoreB += 10
+      if (a.type === "function") scoreA += 5
+      if (b.type === "function") scoreB += 5
+      
+      return scoreB - scoreA
+    })
+  }
+
+  async function readSymbolContent(
+    symbols: CodeMapIndexer.CodeSymbol[]
+  ): Promise<string> {
+    const contentByFile = new Map<string, string[]>()
+    
+    for (const symbol of symbols) {
+      if (!contentByFile.has(symbol.file)) {
+        contentByFile.set(symbol.file, [])
+      }
+      
+      const lines = await readFileLines(
+        symbol.file,
+        symbol.startLine,
+        symbol.endLine
+      )
+      
+      contentByFile.get(symbol.file)!.push(
+        `// ${symbol.name} (${symbol.file}:${symbol.startLine}-${symbol.endLine})\n${lines}`
+      )
+    }
+    
+    // Format as unified context
+    const sections: string[] = []
+    for (const [file, contents] of contentByFile.entries()) {
+      sections.push(`\n// File: ${file}\n${contents.join("\n\n")}`)
+    }
+    
+    return sections.join("\n")
+  }
+
+  async function estimateFullFileTokens(files: string[]): Promise<number> {
+    let total = 0
+    for (const file of files) {
+      const lineCount = await countFileLines(file)
+      total += lineCount * 4  // ~4 tokens per line
+    }
+    return total
+  }
+}
+```
+
+#### 1.5.3 Integration with Routing Logic
+
+Update Phase 1 `route()` function to use context optimization:
+
+```typescript
+export const RouterPlugin: Router.Plugin = {
+  async route(options: {
+    task: string
+    constraints?: Partial<Router.RoutingConstraints>
+    context?: Router.TaskContext
+    projectRoot?: string  // NEW: for CodeMap
+  }): Promise<Router.RoutingResult> {
+    const registry = await Registry.get()
+    const constraints = mergeConstraints(registry.defaultConstraints, options.constraints)
+
+    // NEW: Build/validate CodeMap index if projectRoot provided
+    let optimizedContext: ContextOptimizer.OptimizedContext | null = null
+    if (options.projectRoot) {
+      const index = CodeMapIndexer.getIndex()
+      if (!index) {
+        await CodeMapIndexer.buildIndex(options.projectRoot)
+      } else {
+        // Validate cache is still valid
+        const valid = await CodeMapIndexer.validateCache(
+          options.context?.files || []
+        )
+        if (!valid) {
+          await CodeMapIndexer.buildIndex(options.projectRoot)
+        }
+      }
+    }
+
+    // Select model (same logic as before)
+    const allModels = await Registry.listModels()
+    const taskType = classifyTask(options.task)
+    const candidates = filterCandidates(allModels, constraints, options.context)
+    
+    if (candidates.length === 0) {
+      log.warn("No models match routing constraints", { constraints })
+      throw new Error("No available models match routing constraints")
+    }
+
+    const scored = candidates.map(model => ({
+      model,
+      score: scoreModel(model, taskType, constraints, options.context),
+      estimatedCost: estimateModelCost(model, options.context),
+      estimatedLatency: estimateModelLatency(model, options.context),
+      executionLocation: determineExecutionLocation(model),
+    }))
+
+    scored.sort((a, b) => b.score - a.score)
+    const selected = scored[0]
+
+    // NEW: Optimize context if CodeMap available
+    if (options.projectRoot) {
+      optimizedContext = await ContextOptimizer.prepareContext(
+        options.task,
+        selected.model,
+        options.projectRoot
+      )
+      
+      log.info("Context optimized via CodeMap", {
+        symbols: optimizedContext.symbols.length,
+        tokensEstimated: optimizedContext.tokensEstimated,
+        reductionPercentage: optimizedContext.reductionPercentage.toFixed(1) + "%",
+      })
+    }
+
+    const [providerID, modelID] = selected.model.id.split("/")
+
+    return {
+      model: { modelID, providerID },
+      executionLocation: selected.executionLocation,
+      explanation: generateExplanation(selected, constraints, taskType),
+      alternates: scored.slice(1, 4).map(s => {
+        const [p, mId] = s.model.id.split("/")
+        return {
+          modelID: mId,
+          providerID: p,
+          executionLocation: s.executionLocation,
+          tradeoff: generateTradeoffExplanation(selected, s),
+        }
+      }),
+      estimatedCost: selected.estimatedCost,
+      estimatedLatency: selected.estimatedLatency,
+      optimizedContext,  // NEW: Return optimized context if available
+    }
+  },
+}
+```
+
+#### 1.5.4 Testing CodeMap Integration
+
+```bash
+# Test on espace codebase sample
+cd ~/repo/espace
+codemap scan . --languages csharp --output .codemap/index.json
+
+# Measure index build time
+time codemap scan . --languages csharp
+
+# Test query performance
+codemap find "UserService" --index .codemap/index.json
+codemap find "AuthController" --index .codemap/index.json
+
+# Measure token reduction on sample task
+# Before: Read entire files (e.g., 500 lines)
+# After: Read specific symbols (e.g., 75 lines = 85% reduction)
+```
+
+**Success Criteria:**
+- ✅ Index builds in < 30 seconds for 517K LOC codebase
+- ✅ Query latency < 100ms
+- ✅ Token reduction 41-77% on sample tasks
+- ✅ Hash validation prevents unnecessary re-reads
+- ✅ Integration with routing brain transparent to agents
+
+**Estimated Additional Savings:**
+- Commercial API: ~$35-80/mo (vs. $100-200/mo without CodeMap)
+- Cloud GPU: ~$50-180/mo (vs. $100-300/mo without CodeMap)
+- **Total: $11K-20K additional savings over 3 years**
+
+---
 
 ### Phase 2: OpenCode Integration (3-4 days)
 

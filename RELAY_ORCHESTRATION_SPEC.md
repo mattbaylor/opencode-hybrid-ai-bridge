@@ -663,6 +663,7 @@ git merge planning  # Pull in new plans
 // .opencode/scripts/route.js
 
 import { HybridRouter } from '@opencode/routing-brain'
+import { CodeMapIndexer } from '@opencode/routing-brain/codemap'
 
 const router = new HybridRouter({
   localModels: [
@@ -677,13 +678,25 @@ const router = new HybridRouter({
 })
 
 async function routeTask(taskDescription: string): Promise<string> {
-  // Analyze task
+  // Query CodeMap index (NOT full file scan)
+  const index = await CodeMapIndexer.load(process.cwd())
+  const relevantSymbols = await CodeMapIndexer.queryIndex(index, taskDescription)
+  
+  // Estimate context size with CodeMap optimization
+  const estimatedTokens = relevantSymbols.tokens || 0
+  const tokenReduction = relevantSymbols.reductionPercentage || 0
+  
+  console.error(`Context optimization: ${estimatedTokens} tokens (${tokenReduction}% reduction via CodeMap)`)
+  
+  // Analyze task with optimized context
   const analysis = await router.analyzeTask({
     description: taskDescription,
     context: {
       recentCommits: await getRecentCommits(5),
       codebase: 'espace',  // or 'edify-lm'
-      privacyLevel: inferPrivacy(taskDescription)
+      privacyLevel: inferPrivacy(taskDescription),
+      estimatedTokens,  // Include context size for model selection
+      relevantSymbols: relevantSymbols.symbols  // Pass to agent later
     }
   })
   
@@ -822,11 +835,18 @@ async function learnFromBead(task: string, model: string, success: boolean) {
 ```
 ralph.sh receives task → "Implement password hashing"
     ↓
+route.js queries CodeMap index:
+  - Load AST-based index (.codemap/index.json)
+  - Query for symbols related to "password hashing"
+  - Returns: [PasswordService, hashPassword, compareHash] at lines 45-120
+  - Token estimate: 2,500 tokens (vs 15,000 without CodeMap → 83% reduction)
+    ↓
 route.js analyzes task:
   - Type: coding
   - Complexity: medium
   - Privacy: production (edify-lm) → local_only
   - Historical: similar task succeeded with deepseek-coder
+  - Context size: 2,500 tokens (fits in 7B model context)
     ↓
 Candidates: [qwen2.5:7b, deepseek-coder:6.7b]
     ↓
@@ -835,11 +855,15 @@ Self-analysis:
   - Capability: deepseek-coder specialized for coding → prefer
   - Privacy: Both local → tie
   - Historical: deepseek worked before → prefer
+  - Context size: Both can handle 2.5K tokens → tie
   - Confidence: 0.85 (high)
     ↓
 Decision: deepseek-coder:6.7b
     ↓
 ralph.sh spawns: opencode --model ollama/deepseek-coder:6.7b ...
+  - Agent receives optimized context (only relevant symbols, NOT full files)
+  - Agent reads lines 45-120 from auth.rs (NOT entire file)
+  - Token usage reduced by 83%
 ```
 
 ---
@@ -1406,20 +1430,26 @@ git merge oauth-github
 
 **Tasks:**
 1. Implement route.js (model selection logic with execution location awareness)
-2. Integrate with ralph.sh
-3. Test routing decisions:
+2. Integrate CodeMap for context optimization:
+   - Install CodeMap CLI
+   - Build index for espace/edify-lm codebase
+   - Add CodeMapIndexer.queryIndex() calls to route.js
+   - Measure token reduction (target: 41-77%)
+3. Integrate with ralph.sh
+4. Test routing decisions:
    - Interactive task → local edge model (0.5B-7B)
    - Moderate task → local edge model (7B-32B)
    - Complex task → local edge (32B-70B) or cloud GPU (if >70B)
    - Critical task → cloud GPU (236B-671B) or commercial API
-4. Track costs by execution location in .opencode/metrics/routing_history.json
-5. Validate execution location distribution (target: 80-90% local edge)
+5. Track costs by execution location in .opencode/metrics/routing_history.json
+6. Validate execution location distribution (target: 80-90% local edge)
 
 **Success Criteria:**
 - ✅ Routing brain auto-selects models based on quality and task requirements
+- ✅ CodeMap reduces context tokens by 41-77%
 - ✅ Interactive tasks use local edge (0.5B-7B)
 - ✅ Complex tasks use appropriate execution location (local edge 70B, cloud GPU 236B+, or commercial API)
-- ✅ Cost < 50% of baseline
+- ✅ Cost < 50% of baseline (additional savings from CodeMap)
 
 ### Phase 2: Quality Verification (Week 3)
 

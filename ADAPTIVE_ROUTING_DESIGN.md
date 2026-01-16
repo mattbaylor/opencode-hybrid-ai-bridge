@@ -69,30 +69,41 @@ Router responds:  "I see 384GB VRAM, can run up to 236B models locally, will use
                 │
                 ▼
 ┌─────────────────────────────────────────────────────────────┐
-│               Discovery Layer                            │
-│  ┌──────────────┐  ┌──────────────┐                 │
-│  │  Hardware     │  │   Engines    │                 │
-│  │  Detector    │  │  Scanner     │                 │
-│  └──────────────┘  └──────────────┘                 │
-│         │                    │                            │
-│         └─────────┬────────┘                            │
-│                   ▼                                     │
-│         ┌─────────────────┐                              │
-│         │  Capability    │                              │
-│         │  Profiler      │                              │
-│         │  + Execution   │                              │
-│         │  Location      │                              │
-│         │  Detector      │                              │
-│         └─────────────────┘                              │
+│             CodeMap Index Layer                           │
+│  • AST-based symbol indexing                         │
+│  • Hash validation (skip unchanged files)            │
+│  • Query interface (find relevant code by keywords)  │
+│  • Token reduction: 41-77%                          │
+│  • Shared index across multiple agents              │
 └───────────────┬─────────────────────────────────────────┘
                 │
                 ▼
+┌─────────────────────────────────────────────────────────────┐
+│               Discovery Layer                            │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  │
+│  │  Hardware     │  │   Engines    │  │   Context    │  │
+│  │  Detector    │  │  Scanner     │  │  Optimizer   │  │
+│  └──────────────┘  └──────────────┘  └──────────────┘  │
+│         │                    │              │          │
+│         └─────────┬────────┬──────────────┘          │
+│                   ▼        │                          │
+│         ┌─────────────────┐│                          │
+│         │  Capability    ││                          │
+│         │  Profiler      ││                          │
+│         │  + Execution   ││                          │
+│         │  Location      ││                          │
+│         │  Detector      ││                          │
+│         └─────────────────┘│                          │
+└───────────────┬─────────────┼─────────────────────────┘
+                │             │
+                ▼             ▼
 ┌─────────────────────────────────────────────────────────────┐
 │           Universal Model Registry                        │
 │  • All discovered models (local + cloud GPU + API)     │
 │  • Measured performance                               │
 │  • Inferred capabilities                              │
 │  • Execution location tagging                         │
+│  • Context window constraints                         │
 │  • Dynamic updates                                   │
 └───────────────┬─────────────────────────────────────────┘
                 │
@@ -102,6 +113,7 @@ Router responds:  "I see 384GB VRAM, can run up to 236B models locally, will use
 │  • Hardware-aware strategies                          │
 │  • Quality-driven, cost-aware routing                 │
 │  • Execution location selection                       │
+│  • Context optimization (CodeMap integration)         │
 │  • Alternate model ranking                           │
 └───────────────┬─────────────────────────────────────────┘
                 │
@@ -1561,6 +1573,8 @@ packages/router-adaptive/
 │   │   └── capabilities.ts
 │   ├── router/
 │   │   ├── adaptive.ts
+│   │   ├── codemap.ts            # NEW: CodeMap index query interface
+│   │   ├── context-optimizer.ts  # NEW: Token reduction logic
 │   │   ├── strategies/
 │   │   ├── scoring.ts
 │   │   └── alternates.ts

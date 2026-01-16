@@ -76,12 +76,14 @@ ollama pull deepseek-r1:70b    # Complex reasoning (if sufficient hardware)
 
 ---
 
-### Phase 1: Core Router (Week 2-3) - **AI-Heavy with Your Oversight**
+### Phase 1: Core Router + Context Optimization (Week 2-3) - **AI-Heavy with Your Oversight**
 
 **What you do:**
 - Review AI-generated code for correctness
 - Write integration tests
 - Make architectural decisions (alternate model selection strategies, scoring algorithms)
+- Test CodeMap integration on espace codebase
+- Measure token reduction benchmarks
 - Debug edge cases
 
 **What AI does:**
@@ -89,7 +91,21 @@ ollama pull deepseek-r1:70b    # Complex reasoning (if sufficient hardware)
 - Write engine scanners (Ollama, vLLM, cloud providers)
 - Generate capability inference logic
 - Write adaptive router scoring algorithm
+- Integrate CodeMap for context optimization
 - Create metrics collection system
+
+**CodeMap Integration Tasks (NEW):**
+1. Install CodeMap CLI: `npm install -g codemap` or build from source
+2. Test CodeMap on espace C# codebase:
+   ```bash
+   cd ~/repo/espace
+   codemap scan . --languages csharp --output .codemap/index.json
+   time codemap scan .  # Measure build time
+   ```
+3. Implement `src/router/codemap.ts` (index query interface)
+4. Implement `src/router/context-optimizer.ts` (token reduction logic)
+5. Integrate with routing logic (update `route()` function)
+6. Measure token reduction on sample tasks (target: 41-77%)
 
 **Cost:** ~$20-40 (moderate complexity, some reasoning required)
 
@@ -102,11 +118,12 @@ cd ~/repo/opencode/packages
 mkdir router-adaptive
 
 opencode "Create a TypeScript package for adaptive model routing with:
-- Hardware detection (nvidia-smi)
+- Hardware detection (nvidia-smi, DGX Spark detection)
 - Ollama API integration
 - Model registry with capability inference
 - Adaptive routing algorithm
-Follow the design in ~/repo/opencode-hybrid-ai-bridge/ADAPTIVE_ROUTING_DESIGN.md"
+- CodeMap integration for context optimization
+Follow the design in ~/repo/opencode-hybrid-ai-bridge/ROUTING_BRAIN_PLAN.md Phase 1 and Phase 1.5"
 ```
 
 **Option B: Cursor/Windsurf Composer (Paid)**
@@ -515,14 +532,16 @@ Legend:
 
 ### Week 1: Foundation
 - **Mon-Tue:** Set up environment, install Ollama, download models
-- **Wed-Thu:** Read OpenCode codebase, understand provider/agent systems
+- **Wed:** Install CodeMap CLI, test on espace C# codebase, measure index build time
+- **Thu:** Read OpenCode codebase, understand provider/agent systems
 - **Fri:** Generate foundational types with AI (interfaces, schemas)
-- **Weekend:** Benchmark DGX Spark performance, measure baseline costs
+- **Weekend:** Benchmark DGX Spark performance, measure baseline costs, analyze CodeMap token reduction
 
 ### Week 2: Core Router (Part 1)
 - **Mon-Tue:** Implement hardware detection + engine scanner (AI-assisted)
-- **Wed-Thu:** Build model registry + capability inference (AI-generated, you review)
-- **Fri:** Write tests for Phase 1 components
+- **Wed:** Implement CodeMap integration (codemap.ts, context-optimizer.ts)
+- **Thu:** Build model registry + capability inference (AI-generated, you review)
+- **Fri:** Write tests for Phase 1 components, validate token reduction metrics
 - **Weekend:** Debug any issues
 
 ### Week 3: Core Router (Part 2) + Integration Start
@@ -561,6 +580,8 @@ Legend:
 - [ ] Benchmark: qwen2.5:7b achieves > 30 tokens/sec
 - [ ] OpenCode builds successfully
 - [ ] Baseline costs documented
+- [ ] CodeMap tested on espace codebase (index build time < 30 seconds for 517K LOC)
+- [ ] CodeMap token reduction measured (target: 41-77% on sample tasks)
 
 ### Phase 1 Complete
 - [ ] Router plugin compiles without errors
@@ -568,6 +589,8 @@ Legend:
 - [ ] Ollama scanner detects running instance
 - [ ] Model registry lists all available models
 - [ ] Routing algorithm selects correct model for test cases
+- [ ] CodeMap integration working (index query returns relevant symbols)
+- [ ] Context optimizer reduces token usage by 41-77% on test tasks
 - [ ] All unit tests pass (>90% coverage)
 
 ### Phase 2 Complete
